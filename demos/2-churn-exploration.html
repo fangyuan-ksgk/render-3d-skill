@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Policy churn IS exploration — ε = 0 is viable</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #0a0e1a; overflow: hidden;
+               font-family: "Avenir Next", "Segoe UI", system-ui, sans-serif; }
+  #app { position: fixed; inset: 0; }
+  .hud { position: fixed; color: #dfe7ff; z-index: 10; pointer-events: none; }
+  #title { top: 16px; left: 0; right: 0; text-align: center; }
+  #title .main { font-size: 26px; font-weight: 700; letter-spacing: 0.5px; color: #eaf1ff; }
+  #title .sub  { font-size: 15px; margin-top: 4px; color: #93a4cf; }
+  #sidenote { top: 18px; right: 22px; max-width: 300px; text-align: right;
+              font-size: 13px; line-height: 1.5; color: #8fb7d9;
+              background: rgba(13,20,40,0.72); border: 1px solid #24345e;
+              border-radius: 8px; padding: 9px 12px; }
+  #sidenote b { color: #ffd24a; font-weight: 700; }
+  #status { top: 18px; left: 22px; font-size: 13px; color: #9aa9d4;
+            background: rgba(13,20,40,0.72); border: 1px solid #24345e;
+            border-radius: 8px; padding: 9px 12px; line-height: 1.55; }
+  #status b { color: #7ecbff; }
+  #caption-bar { left: 0; right: 0; bottom: 0; background: rgba(8,12,26,0.88);
+                 border-top: 1px solid #253359; padding: 14px 40px 16px;
+                 display: flex; align-items: center; gap: 18px; }
+  #beat-tag { flex: 0 0 auto; font-size: 12px; font-weight: 700; letter-spacing: 1.2px;
+              color: #0a0e1a; background: #ffd24a; border-radius: 5px; padding: 4px 10px; }
+  #caption { flex: 1 1 auto; font-size: 19px; line-height: 1.45; color: #e8eeff; }
+  #caption em { color: #7ecbff; font-style: normal; font-weight: 600; }
+  #caption .warm { color: #ffb36b; font-style: normal; font-weight: 600; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud" id="title">
+  <div class="main">Policy churn IS exploration &nbsp;—&nbsp; &epsilon; = 0 is viable</div>
+  <div class="sub">Schaul et&nbsp;al., “The Phenomenon of Policy Churn” (NeurIPS 2022) — two identical gridworlds, greedy agents only</div>
+</div>
+
+<div class="hud" id="sidenote">
+  Paper numbers: <span style="white-space:nowrap"><b>1 update / 16 env frames</b></span><br>
+  <span style="white-space:nowrap"><b>W&#772; &asymp; 0.1</b> (&asymp;10% of states change their</span><br>
+  greedy action per gradient update)
+</div>
+
+<div class="hud" id="status">
+  <span id="status-line">episode L1 &middot; R1 &nbsp;|&nbsp; update 0</span>
+</div>
+
+<div class="hud" id="caption-bar">
+  <div id="beat-tag">STAGE 1/3</div>
+  <div id="caption">…</div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+
+/* ---------------- renderer / scene / camera (FIXED, front-on w/ tilt) --------------- */
+const app = document.getElementById("app");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0e1a);
+
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 200);
+camera.position.set(0, 17.5, 25.5);          // fixed: front-on, slight top-down tilt
+camera.lookAt(0, -1.2, 0);                   // NO autoRotate, no controls
+
+scene.add(new THREE.AmbientLight(0xbfd0ff, 0.55));
+const key = new THREE.DirectionalLight(0xffffff, 1.15);
+key.position.set(6, 14, 9);
+scene.add(key);
+const fill = new THREE.DirectionalLight(0x7ea0ff, 0.35);
+fill.position.set(-8, 8, -6);
+scene.add(fill);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.45, 0.65, 0.62);
+composer.addPass(bloom);   // strength 0.45 <= 0.55
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+});
+
+/* ------------------------------- text sprite helpers ------------------------------- */
+function makeTextSprite(text, { font = "700 52px 'Avenir Next', 'Segoe UI', sans-serif",
+                                color = "#eaf1ff", pad = 26, scale = 0.010, bg = null, stroke = null } = {}) {
+  const c = document.createElement("canvas");
+  const g = c.getContext("2d");
+  g.font = font;
+  const w = Math.ceil(g.measureText(text).width) + pad * 2;
+  const h = 96;
+  c.width = w; c.height = h;
+  const g2 = c.getContext("2d");
+  if (bg) { g2.fillStyle = bg; roundRect(g2, 2, 10, w - 4, h - 20, 14); g2.fill(); }
+  if (stroke) { g2.strokeStyle = stroke; g2.lineWidth = 3; roundRect(g2, 2, 10, w - 4, h - 20, 14); g2.stroke(); }
+  g2.font = font; g2.fillStyle = color; g2.textAlign = "center"; g2.textBaseline = "middle";
+  g2.fillText(text, w / 2, h / 2 + 2);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  spr.scale.set(w * scale, h * scale, 1);
+  return spr;
+}
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+/* dynamic (redrawable) sprite */
+function makeDynSprite(w, h, scale) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const g = c.getContext("2d");
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  spr.scale.set(w * scale, h * scale, 1);
+  return { sprite: spr, ctx: g, canvas: c, tex };
+}
+
+/* ------------------------------ deterministic PRNG --------------------------------- */
+function mulberry32(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/* -------------------------------- gridworld layout ---------------------------------
+   13x13, coords (x: 0..12 left->right, y: 0..12 near->far). Identical in both worlds. */
+const N = 13;
+const START = { x: 1, y: 1 };
+const GOAL  = { x: 11, y: 11 };
+const wallSet = new Set();
+function addWall(x, y) { wallSet.add(x + "," + y); }
+for (const y of [3, 4, 5, 7, 8, 9]) addWall(3, y);        // vertical wall, gap at y=6
+for (const x of [6, 7, 9, 10])      addWall(x, 6);        // horizontal wall, gap at x=8
+for (const y of [1, 2, 3, 4])       addWall(9, y);        // vertical stub
+for (const x of [5, 6, 8])          addWall(x, 9);        // horizontal stub, gap at x=7
+const isWall = (x, y) => wallSet.has(x + "," + y);
+const inGrid = (x, y) => x >= 0 && x < N && y >= 0 && y < N;
+const freeCells = [];
+for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (!isWall(x, y)) freeCells.push({ x, y });
+const N_FREE = freeCells.length;                            // 152 free states
+const idx = (x, y) => y * N + x;
+
+/* directions: 0=N(y+1) 1=E(x+1) 2=S(y-1) 3=W(x-1) ; world z = (6 - y) */
+const DX = [0, 1, 0, -1], DY = [1, 0, -1, 0];
+const DIR_ROT = [0, -Math.PI / 2, Math.PI, Math.PI / 2];    // arrow geo points -Z (north)
+
+/* initial greedy policy: seeded random + a planted short attractor near S so the
+   frozen agent provably loops. Same array copied into both worlds. */
+function buildInitialPolicy() {
+  const rng = mulberry32(20221207);
+  const pol = new Int8Array(N * N).fill(-1);
+  for (const c of freeCells) pol[idx(c.x, c.y)] = Math.floor(rng() * 4);
+  // planted trail from S into a 4-cell loop (frozen world stays here forever):
+  const plant = [[1,1,1],[2,1,1],[3,1,1],[4,1,1],[5,1,0],[5,2,0],[5,3,3],[4,3,2],[4,2,1]];
+  for (const [x, y, d] of plant) pol[idx(x, y)] = d;
+  pol[idx(GOAL.x, GOAL.y)] = -1;
+  return pol;
+}
+const INITIAL_POLICY = buildInitialPolicy();
+
+/* ----------------------------------- World class ----------------------------------- */
+const BASE_TILE = new THREE.Color(0x141d36);
+const HOT_TILE  = new THREE.Color(0xff6b2a);
+const MID_TILE  = new THREE.Color(0xa8542e);
+const WALL_COL  = 0x39466e;
+
+class World {
+  constructor(cx, { name, agentColor, arrowColor }) {
+    this.cx = cx;
+    this.group = new THREE.Group();
+    this.group.position.x = cx;
+    scene.add(this.group);
+    this.agentColor = agentColor;
+    this.arrowBase = new THREE.Color(arrowColor);
+    this.arrowFlash = new THREE.Color(0xffd24a);
+
+    /* tiles */
+    this.tileMats = new Array(N * N).fill(null);
+    const tileGeo = new THREE.BoxGeometry(0.92, 0.16, 0.92);
+    const wallGeo = new THREE.BoxGeometry(0.96, 0.85, 0.96);
+    const wallMat = new THREE.MeshStandardMaterial({ color: WALL_COL, roughness: 0.6, metalness: 0.15 });
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const wx = x - 6, wz = 6 - y;
+      if (isWall(x, y)) {
+        const w = new THREE.Mesh(wallGeo, wallMat);
+        w.position.set(wx, 0.42, wz);
+        this.group.add(w);
+      } else {
+        const m = new THREE.MeshStandardMaterial({ color: BASE_TILE.clone(), roughness: 0.85, metalness: 0.05,
+                                                   emissive: 0x000000 });
+        const t = new THREE.Mesh(tileGeo, m);
+        t.position.set(wx, 0, wz);
+        this.group.add(t);
+        this.tileMats[idx(x, y)] = m;
+      }
+    }
+    /* S and G base colours */
+    this.tileMats[idx(START.x, START.y)].color.set(0x1a5f5c);
+    const gm = this.tileMats[idx(GOAL.x, GOAL.y)];
+    gm.color.set(0x1e7a3c); gm.emissive.set(0x0d5a24); gm.emissiveIntensity = 0.9;
+    this.goalMat = gm;
+    this.goalFlash = 0;
+
+    /* S / G labels */
+    const sLab = makeTextSprite("S", { color: "#5df0e0", font: "800 60px 'Avenir Next', sans-serif" });
+    sLab.position.set(START.x - 6, 0.85, 6 - START.y);
+    this.group.add(sLab);
+    const gLab = makeTextSprite("G", { color: "#5dff8a", font: "800 60px 'Avenir Next', sans-serif" });
+    gLab.position.set(GOAL.x - 6, 0.9, 6 - GOAL.y);
+    this.gLab = gLab;
+    this.group.add(gLab);
+
+    /* policy arrows (one per free cell, except G) */
+    const shape = new THREE.Shape();
+    shape.moveTo(-0.055, -0.20); shape.lineTo(0.055, -0.20); shape.lineTo(0.055, 0.05);
+    shape.lineTo(0.15, 0.05); shape.lineTo(0, 0.26); shape.lineTo(-0.15, 0.05);
+    shape.lineTo(-0.055, 0.05); shape.closePath();
+    const arrowGeo = new THREE.ShapeGeometry(shape);
+    arrowGeo.rotateX(-Math.PI / 2);            // lay flat; +Y(shape) -> -Z(world) = north
+    this.arrows = new Array(N * N).fill(null);
+    this.arrowFlashT = new Float32Array(N * N);
+    this.arrowFlashCol = new Array(N * N).fill(null);
+    for (const c of freeCells) {
+      if (c.x === GOAL.x && c.y === GOAL.y) continue;
+      const m = new THREE.MeshBasicMaterial({ color: this.arrowBase.clone(), transparent: true, opacity: 0.92 });
+      const a = new THREE.Mesh(arrowGeo, m);
+      a.position.set(c.x - 6, 0.115, 6 - c.y);
+      this.group.add(a);
+      this.arrows[idx(c.x, c.y)] = a;
+    }
+
+    /* agent: bright rounded chip + label */
+    const agentMat = new THREE.MeshStandardMaterial({
+      color: agentColor, emissive: agentColor, emissiveIntensity: 0.85, roughness: 0.3 });
+    this.agentMesh = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.34, 0.55, 2, 2, 2), agentMat);
+    this.agentMesh.position.y = 0.35;
+    this.group.add(this.agentMesh);
+    this.agentLab = makeTextSprite("agent", { color: "#ffffff", font: "700 44px 'Avenir Next', sans-serif",
+                                              bg: "rgba(10,14,26,0.75)", scale: 0.0085 });
+    this.group.add(this.agentLab);
+
+    /* coverage meter: 3D bar (geometry that grows) + dynamic text sprite */
+    const railGeo = new THREE.BoxGeometry(12.6, 0.14, 0.34);
+    const rail = new THREE.Mesh(railGeo, new THREE.MeshStandardMaterial({ color: 0x1a2440, roughness: 0.8 }));
+    rail.position.set(0, 0.02, 7.6);
+    this.group.add(rail);
+    this.barMat = new THREE.MeshStandardMaterial({ color: agentColor, emissive: agentColor,
+                                                   emissiveIntensity: 0.55, roughness: 0.4 });
+    this.bar = new THREE.Mesh(new THREE.BoxGeometry(1, 0.2, 0.4), this.barMat);
+    this.bar.scale.x = 0.001;
+    this.bar.position.set(-6.3, 0.06, 7.6);
+    this.group.add(this.bar);
+    this.meter = makeDynSprite(760, 96, 0.0092);
+    this.meter.sprite.position.set(0, 0.35, 8.9);
+    this.group.add(this.meter.sprite);
+
+    /* title */
+    this.titleSprite = makeTextSprite(name, { color: "#dfe7ff", font: "700 46px 'Avenir Next', sans-serif",
+                                              bg: "rgba(16,24,48,0.8)", stroke: "#2c3d6b", scale: 0.0105 });
+    this.titleSprite.position.set(0, 2.4, -8.3);
+    this.group.add(this.titleSprite);
+
+    this.reset();
+  }
+
+  reset() {
+    this.policy = INITIAL_POLICY.slice();
+    this.visited = new Set();
+    this.visitedList = [];
+    this.visitCount = new Int32Array(N * N);
+    this.agent = { x: START.x, y: START.y };
+    this.prevPos = { x: START.x, y: START.y };
+    this.stepsInEpisode = 0;
+    this.totalSteps = 0;
+    this.episode = 1;
+    this.goals = 0;
+    this.goalFlash = 0;
+    for (const c of freeCells) {
+      const i = idx(c.x, c.y);
+      if (this.arrows[i]) {
+        this.arrows[i].rotation.y = DIR_ROT[this.policy[i]];
+        this.arrows[i].material.color.copy(this.arrowBase);
+        this.arrowFlashT[i] = 0;
+      }
+      const m = this.tileMats[i];
+      if (i === idx(START.x, START.y) || i === idx(GOAL.x, GOAL.y)) continue;
+      m.color.copy(BASE_TILE); m.emissive.set(0x000000);
+    }
+    this.visit(START.x, START.y);
+    this.syncAgentMesh(1);
+    this.drawMeter();
+  }
+
+  visit(x, y) {
+    const i = idx(x, y);
+    if (!this.visited.has(i)) {
+      this.visited.add(i);
+      this.visitedList.push(i);
+      const frac = this.visited.size / N_FREE;
+      this.bar.scale.x = Math.max(0.001, frac * 12.6);
+      this.bar.position.x = -6.3 + (frac * 12.6) / 2;
+      this.drawMeter();
+    }
+    this.visitCount[i]++;
+    if (i !== idx(START.x, START.y) && i !== idx(GOAL.x, GOAL.y)) {
+      const t = Math.min(1, this.visitCount[i] / 7);
+      const m = this.tileMats[i];
+      if (t < 0.5) m.color.lerpColors(BASE_TILE, MID_TILE, t * 2);
+      else m.color.lerpColors(MID_TILE, HOT_TILE, (t - 0.5) * 2);
+      m.emissive.copy(m.color).multiplyScalar(0.35 * t);
+    }
+  }
+
+  drawMeter() {
+    const g = this.meter.ctx, c = this.meter.canvas;
+    g.clearRect(0, 0, c.width, c.height);
+    g.font = "700 46px 'Avenir Next', 'Segoe UI', sans-serif";
+    g.textAlign = "center"; g.textBaseline = "middle";
+    const pct = Math.round(100 * this.visited.size / N_FREE);
+    g.fillStyle = "#eaf1ff";
+    g.fillText(`states visited: ${pct}%`, c.width / 2 - 110, c.height / 2);
+    g.fillStyle = this.goals > 0 ? "#5dff8a" : "#5c6b96";
+    g.fillText(`goal ×${this.goals}`, c.width / 2 + 240, c.height / 2);
+    this.meter.tex.needsUpdate = true;
+  }
+
+  step() {
+    this.prevPos = { ...this.agent };
+    const d = this.policy[idx(this.agent.x, this.agent.y)];
+    if (d >= 0) {
+      const nx = this.agent.x + DX[d], ny = this.agent.y + DY[d];
+      if (inGrid(nx, ny) && !isWall(nx, ny)) { this.agent.x = nx; this.agent.y = ny; }
+    }
+    this.visit(this.agent.x, this.agent.y);
+    this.totalSteps++;
+    this.stepsInEpisode++;
+    if (this.agent.x === GOAL.x && this.agent.y === GOAL.y) {
+      this.goals++; this.goalFlash = 1;
+      this.drawMeter();
+      this.newEpisode();
+    } else if (this.stepsInEpisode >= EP_LEN) {
+      this.newEpisode();
+    }
+  }
+
+  newEpisode() {
+    this.episode++;
+    this.stepsInEpisode = 0;
+    this.agent = { x: START.x, y: START.y };
+    this.prevPos = { ...this.agent };
+    this.visit(START.x, START.y);
+  }
+
+  syncAgentMesh(alpha) {
+    const ax = THREE.MathUtils.lerp(this.prevPos.x, this.agent.x, alpha) - 6;
+    const az = 6 - THREE.MathUtils.lerp(this.prevPos.y, this.agent.y, alpha);
+    this.agentMesh.position.set(ax, 0.35 + 0.06 * Math.sin(alpha * Math.PI), az);
+    this.agentLab.position.set(ax, 1.15, az);
+  }
+
+  fade(dt) {
+    /* arrow flash decay */
+    for (const c of freeCells) {
+      const i = idx(c.x, c.y);
+      if (this.arrowFlashT[i] > 0 && this.arrows[i]) {
+        this.arrowFlashT[i] = Math.max(0, this.arrowFlashT[i] - dt * 1.4);
+        const fc = this.arrowFlashCol[i] || this.arrowFlash;
+        this.arrows[i].material.color.lerpColors(this.arrowBase, fc, this.arrowFlashT[i]);
+      }
+    }
+    /* goal flash */
+    if (this.goalFlash > 0) {
+      this.goalFlash = Math.max(0, this.goalFlash - dt * 1.2);
+      this.goalMat.emissiveIntensity = 0.9 + 3.2 * this.goalFlash;
+      const s = 1 + 0.8 * this.goalFlash;
+      this.gLab.scale.setScalar(s).multiply(new THREE.Vector3(this.gLabW, this.gLabH, 1));
+    }
+  }
+}
+/* cache G label base scale for pulsing */
+World.prototype.gLabW = 0; World.prototype.gLabH = 0;
+
+/* --------------------------------- build the two worlds ----------------------------- */
+const EP_LEN = 96;                                    // steps per episode (12 s at 8 steps/s)
+const worldFrozen = new World(-8.2, {
+  name: "Frozen greedy policy  (no churn, ε = 0)",
+  agentColor: 0xffb36b, arrowColor: 0x5f74a8 });
+const worldChurn = new World(8.2, {
+  name: "Churning greedy policy  (ε = 0)",
+  agentColor: 0x53e0c8, arrowColor: 0x7ecbff });
+for (const w of [worldFrozen, worldChurn]) {
+  w.gLabW = w.gLab.scale.x; w.gLabH = w.gLab.scale.y;
+  w.gLab.scale.set(w.gLabW, w.gLabH, 1);
+}
+
+/* update badge above the churning world */
+const badge = makeDynSprite(460, 110, 0.010);
+badge.sprite.position.set(4.6, 1.5, -8.3);
+worldChurn.group.add(badge.sprite);
+let updateK = 0, badgeFlash = 0;
+function drawBadge() {
+  const g = badge.ctx, c = badge.canvas;
+  g.clearRect(0, 0, c.width, c.height);
+  g.fillStyle = badgeFlash > 0.25 ? "#ffd24a" : "rgba(255,210,74,0.22)";
+  roundRect(g, 6, 14, c.width - 12, c.height - 28, 16); g.fill();
+  g.strokeStyle = "#ffd24a"; g.lineWidth = 4;
+  roundRect(g, 6, 14, c.width - 12, c.height - 28, 16); g.stroke();
+  g.font = "800 52px 'Avenir Next', 'Segoe UI', sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillStyle = badgeFlash > 0.25 ? "#0a0e1a" : "#ffd24a";
+  g.fillText(`update ${updateK}`, c.width / 2, c.height / 2 + 2);
+  badge.tex.needsUpdate = true;
+}
+drawBadge();
+
+/* ------------------------------- churn (the mechanism) ------------------------------
+   Every 4 agent actions (= 16 env frames at frame-skip 4: the paper's 1 update / 16 frames), flip the
+   greedy action in ~10% of states: one coherent 3x3 patch + a few singletons.
+   Flips PERSIST -> temporally-consistent exploration (Thompson-like), unlike ε-noise. */
+let churnRng = mulberry32(777001);
+function towardGoalWeight(x, y, d) {
+  const nx = x + DX[d], ny = y + DY[d];
+  const before = Math.abs(GOAL.x - x) + Math.abs(GOAL.y - y);
+  const after  = Math.abs(GOAL.x - nx) + Math.abs(GOAL.y - ny);
+  return after < before ? 1.6 : 1.0;   // mild pull: churned actions slightly favour progress
+}
+/* BFS-optimal greedy action toward G for every free cell (static maze) */
+const OPT_DIR = (() => {
+  const dist = new Int32Array(N * N).fill(-1);
+  const q = [[GOAL.x, GOAL.y]];
+  dist[idx(GOAL.x, GOAL.y)] = 0;
+  while (q.length) {
+    const [x, y] = q.shift();
+    for (let d = 0; d < 4; d++) {
+      const nx = x + DX[d], ny = y + DY[d];
+      if (inGrid(nx, ny) && !isWall(nx, ny) && dist[idx(nx, ny)] < 0) {
+        dist[idx(nx, ny)] = dist[idx(x, y)] + 1;
+        q.push([nx, ny]);
+      }
+    }
+  }
+  const opt = new Int8Array(N * N).fill(-1);
+  for (const c of freeCells) {
+    const i = idx(c.x, c.y);
+    if (i === idx(GOAL.x, GOAL.y)) continue;
+    for (let d = 0; d < 4; d++) {
+      const nx = c.x + DX[d], ny = c.y + DY[d];
+      if (inGrid(nx, ny) && !isWall(nx, ny) && dist[idx(nx, ny)] === dist[i] - 1) { opt[i] = d; break; }
+    }
+  }
+  return opt;
+})();
+function sampleNewDir(x, y, oldD) {
+  const w = [0, 1, 2, 3].map(d => (d === oldD ? 0 : towardGoalWeight(x, y, d)));
+  const sum = w.reduce((a, b) => a + b, 0);
+  let r = churnRng() * sum;
+  for (let d = 0; d < 4; d++) { r -= w[d]; if (r <= 0) return d; }
+  return (oldD + 1) % 4;
+}
+function applyChurn(world) {
+  updateK++; badgeFlash = 1; drawBadge();
+  const flips = [];
+  /* churn concentrates on recently-visited (replayed) states: pick the coherent
+     patch near the agent's current state, singletons anywhere */
+  const near = freeCells.filter(c =>
+    Math.max(Math.abs(c.x - world.agent.x), Math.abs(c.y - world.agent.y)) <= 2);
+  const center = (near.length && churnRng() < 0.5)
+    ? near[Math.floor(churnRng() * near.length)]
+    : freeCells[Math.floor(churnRng() * freeCells.length)];
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const x = center.x + dx, y = center.y + dy;
+    if (inGrid(x, y) && !isWall(x, y) && !(x === GOAL.x && y === GOAL.y)) flips.push({ x, y });
+  }
+  for (let s = 0; s < 5; s++) {
+    const c = freeCells[Math.floor(churnRng() * freeCells.length)];
+    if (!(c.x === GOAL.x && c.y === GOAL.y)) flips.push(c);
+  }
+  for (const f of flips) {                       // ~14 of 152 states  ≈  W̄ ≈ 0.1
+    const i = idx(f.x, f.y);
+    const nd = sampleNewDir(f.x, f.y, world.policy[i]);
+    world.policy[i] = nd;
+    if (world.arrows[i]) {
+      world.arrows[i].rotation.y = DIR_ROT[nd];
+      world.arrowFlashT[i] = 1;
+      world.arrowFlashCol[i] = FLASH_CHURN;
+    }
+  }
+  /* ...and the network is also LEARNING: after enough updates, TD locks in the
+     correct greedy action on a few states it has visited (churn continues around it) */
+  if (updateK >= 25) {
+    const targets = [idx(world.agent.x, world.agent.y)];   // TD trains on the current state...
+    for (let s = 0; s < 3; s++)                            // ...plus replayed visited states
+      targets.push(world.visitedList[Math.floor(churnRng() * world.visitedList.length)]);
+    for (const i of targets) {
+      if (i === undefined || OPT_DIR[i] < 0) continue;
+      if (world.policy[i] === OPT_DIR[i]) continue;
+      world.policy[i] = OPT_DIR[i];
+      if (world.arrows[i]) {
+        world.arrows[i].rotation.y = DIR_ROT[OPT_DIR[i]];
+        world.arrowFlashT[i] = 1;
+        world.arrowFlashCol[i] = FLASH_LEARN;
+      }
+    }
+  }
+}
+const FLASH_CHURN = new THREE.Color(0xffd24a);
+const FLASH_LEARN = new THREE.Color(0x6dffa8);
+
+/* ------------------------------------ captions -------------------------------------- */
+const BEATS = [
+  `Same maze, same start <em>S</em>, and <em>ε = 0</em> for both agents. Left: the greedy
+   policy is <span class="warm">frozen</span> — the agent repeats one short loop forever. Right: the network keeps
+   training — <em>1 gradient update every ~16 frames</em>.`,
+  `Each <em>update k</em> flips the greedy action in <span class="warm">~10% of states</span>
+   (<em>W̄ ≈ 0.1</em>): a coherent patch plus a few singletons. Flips <em>persist</em> across steps,
+   so behaviour stays temporally consistent — unlike ε-greedy’s uncorrelated dithering.`,
+  `Churn alone drives broad, <em>Thompson-like exploration</em>: coverage climbs while learning
+   locks in good actions (green flashes) — the goal is reached with ε = 0, while the frozen policy
+   stays stuck. Remove churn <b>and</b> ε, and learning collapses — <span class="warm">Key observation 2</span>.`,
+];
+const captionEl = document.getElementById("caption");
+const beatEl = document.getElementById("beat-tag");
+const statusEl = document.getElementById("status-line");
+let curBeat = -1;
+
+/* ------------------------------- expose stable node ids ----------------------------- */
+window.nodes = [
+  { id: "world-frozen",    object: worldFrozen.group },
+  { id: "world-churn",     object: worldChurn.group },
+  { id: "coverage-frozen", object: worldFrozen.meter.sprite },
+  { id: "coverage-churn",  object: worldChurn.meter.sprite },
+  { id: "update-badge",    object: badge.sprite },
+];
+
+/* --------------------------------- simulation loop ---------------------------------- */
+const STEP_DT = 0.125;          // 8 agent steps / second (both worlds move simultaneously)
+const LOOP_T = 45;              // full story loop; everything resets, captions re-sync
+const clock = new THREE.Clock();
+let acc = 0, loopT = 0, sinceStep = 0;
+
+function fullReset() {
+  worldFrozen.reset();
+  worldChurn.reset();
+  updateK = 0; badgeFlash = 0; drawBadge();
+  churnRng = mulberry32(777001);
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  loopT += dt;
+  if (loopT >= LOOP_T) { loopT -= LOOP_T; fullReset(); }
+
+  /* fixed-timestep agent stepping */
+  acc += dt;
+  while (acc >= STEP_DT) {
+    acc -= STEP_DT;
+    worldFrozen.step();
+    worldChurn.step();
+    if (worldChurn.totalSteps % 4 === 0) applyChurn(worldChurn);   // 1 update / 4 actions = 16 env frames (frame-skip 4)
+    statusEl.innerHTML =
+      `episode L${worldFrozen.episode} · R${worldChurn.episode} &nbsp;|&nbsp; <b>update ${updateK}</b>`;
+  }
+  const alpha = Math.min(1, acc / STEP_DT);
+  worldFrozen.syncAgentMesh(alpha);
+  worldChurn.syncAgentMesh(alpha);
+  worldFrozen.fade(dt);
+  worldChurn.fade(dt);
+
+  if (badgeFlash > 0) {
+    const prev = badgeFlash;
+    badgeFlash = Math.max(0, badgeFlash - dt * 2.2);
+    if ((prev > 0.25) !== (badgeFlash > 0.25)) drawBadge();
+    badge.sprite.scale.setScalar(1 + 0.25 * badgeFlash).multiply(new THREE.Vector3(4.6, 1.1, 1));
+  }
+
+  /* caption beats, synced to the loop */
+  const beat = Math.min(2, Math.floor(loopT / (LOOP_T / 3)));
+  if (beat !== curBeat) {
+    curBeat = beat;
+    captionEl.innerHTML = BEATS[beat];
+    beatEl.textContent = `STAGE ${beat + 1}/3`;
+  }
+
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>
